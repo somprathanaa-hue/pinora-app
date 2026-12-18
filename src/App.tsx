@@ -19,18 +19,18 @@ import {
   ExternalLink,
   Check,
   RotateCcw,
-  MoreHorizontal,
+  
   Menu,
   HardDrive,
   Layers,
-  Tag,
-  Clock,
+  
+  
   ChevronRight,
   StickyNote,
   Filter,
   AlertCircle,
-  Copy,
-  Edit3
+  
+  
 } from 'lucide-react';
 
 // ==========================================
