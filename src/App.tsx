@@ -32,7 +32,8 @@ import {
   
   
 } from 'lucide-react';
-
+import { db } from "./firebase";
+import { doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
 // ==========================================
 // 1. TYPES & INTERFACES
 // ==========================================
@@ -111,34 +112,43 @@ const INITIAL_MOCK_BOARDS: Board[] = [
 // ==========================================
 // 3. DATA REPOSITORY (Easy to swap with Supabase/Firebase)
 // ==========================================
+const FIRESTORE_DOC_REF = doc(db, "pinora", "boards_state");
 
 const StorageRepository = {
-  loadBoards(): Board[] {
+  async loadBoards(): Promise<Board[]> {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return INITIAL_MOCK_BOARDS;
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_MOCK_BOARDS;
-    } catch {
+      const snap = await getDoc(FIRESTORE_DOC_REF);
+      if (!snap.exists()) return INITIAL_MOCK_BOARDS;
+      const data = snap.data();
+      const boards = data?.boards;
+      return Array.isArray(boards) && boards.length > 0 ? boards : INITIAL_MOCK_BOARDS;
+    } catch (err) {
+      console.error("โหลดข้อมูลจาก Firestore ไม่สำเร็จ:", err);
       return INITIAL_MOCK_BOARDS;
     }
   },
-  saveBoards(boards: Board[]) {
+
+  async saveBoards(boards: Board[]): Promise<void> {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(boards));
-    } catch {
-      // ignore quota errors gracefully
+      await setDoc(FIRESTORE_DOC_REF, {
+        boards,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      console.error("บันทึกข้อมูลลง Firestore ไม่สำเร็จ:", err);
     }
   },
-  clearAndReset(): Board[] {
+
+  async clearAndReset(): Promise<Board[]> {
     try {
-      localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // ignore
+      await deleteDoc(FIRESTORE_DOC_REF);
+    } catch (err) {
+      console.error("รีเซ็ตข้อมูลใน Firestore ไม่สำเร็จ:", err);
     }
     return INITIAL_MOCK_BOARDS;
   },
 };
+
 
 // ==========================================
 // 4. HELPER UTILITIES
@@ -198,7 +208,21 @@ function getItemTypeMeta(type: ItemType) {
 
 export default function App() {
   // Core State
-  const [boards, setBoards] = useState<Board[]>(() => StorageRepository.loadBoards());
+  const [boards, setBoards] = useState<Board[]>(INITIAL_MOCK_BOARDS);
+  const [hasLoaded, setHasLoaded] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    StorageRepository.loadBoards().then((loaded) => {
+      if (active) {
+        setBoards(loaded);
+        setHasLoaded(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const [navSection, setNavSection] = useState<NavSection>('home');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -247,10 +271,11 @@ export default function App() {
     }
   }, []);
 
-  // Persist boards to localStorage on every change
+  // Persist boards to Firestore on every change (wait until initial load completes)
   useEffect(() => {
-    StorageRepository.saveBoards(boards);
-  }, [boards]);
+    if (!hasLoaded) return;
+    void StorageRepository.saveBoards(boards);
+  }, [boards, hasLoaded]);
 
   // Ensure default target board for Universal Save
   useEffect(() => {
