@@ -84,8 +84,6 @@ interface ToastMessage {
 // 2. CONSTANTS & MOCK DATA
 // ==========================================
 
-const STORAGE_KEY = 'pinora_second_brain_v1';
-
 const CATEGORY_PRESETS = [
   'Work Project',
   'Study & Learn',
@@ -95,6 +93,7 @@ const CATEGORY_PRESETS = [
   'Life & Admin',
   'Tech & AI Tools',
 ];
+
 
 const COVER_PRESETS = [
   'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80',
@@ -769,7 +768,7 @@ export default function App() {
       <div className="mt-6 rounded-2xl border border-violet-200/60 bg-white/60 p-3.5 backdrop-blur-md">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
           <HardDrive className="h-3.5 w-3.5 text-violet-600" />
-          <span>Local Storage Active</span>
+          <span>Cloud Firestore Active</span>
         </div>
         <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
           บันทึกอัตโนมัติในเบราว์เซอร์ของคุณ ({formatStorage(counts.storageMB)} / 500 MB)
