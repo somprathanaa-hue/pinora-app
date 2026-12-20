@@ -339,20 +339,21 @@ export default function App() {
     }, 3000);
   }, []);
 
-  const mutateSingleBoard = useCallback((boardId: string, updater: (board: Board) => Board) => {
-    let updatedTarget: Board | null = null;
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== boardId) return board;
-        const next = updater(board);
-        updatedTarget = next;
-        return next;
-      })
-    );
-    if (updatedTarget) {
-      void StorageRepository.saveBoard(updatedTarget);
-    }
-  }, []);
+  const mutateSingleBoard = useCallback(
+    (boardId: string, updater: (board: Board) => Board) => {
+      const targetBoard = boards.find((b) => b.id === boardId);
+      if (!targetBoard) return;
+
+      const updatedBoard = updater(targetBoard);
+
+      setBoards((prev) =>
+        prev.map((board) => (board.id === boardId ? updatedBoard : board))
+      );
+
+      void StorageRepository.saveBoard(updatedBoard);
+    },
+    [boards]
+  );
 
   const archivedBoards = useMemo(() => boards.filter((b) => b.status === 'archived'), [boards]);
   const trashedBoards = useMemo(() => boards.filter((b) => b.status === 'trashed'), [boards]);
