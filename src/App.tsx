@@ -173,7 +173,8 @@ const StorageRepository = {
   async saveBoard(board: Board): Promise<void> {
     try {
       const boardRef = doc(db, BOARDS_COLLECTION_NAME, board.id);
-      await setDoc(boardRef, board, { merge: true });
+      const cleanBoard = JSON.parse(JSON.stringify(board));
+      await setDoc(boardRef, cleanBoard, { merge: true });
     } catch (err) {
       console.error('บันทึกบอร์ดลง Firestore ไม่สำเร็จ:', err);
     }
