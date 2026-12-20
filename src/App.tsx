@@ -19,24 +19,16 @@ import {
   ExternalLink,
   Check,
   RotateCcw,
-  
   Menu,
   HardDrive,
   Layers,
-  
-  
   ChevronRight,
   StickyNote,
   Filter,
   AlertCircle,
-  
-  
 } from 'lucide-react';
-import { db } from "./firebase";
-import { doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
-// ==========================================
-// 1. TYPES & INTERFACES
-// ==========================================
+import { db } from './firebase';
+import { collection, doc, getDoc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
 
 export type ItemType = 'image' | 'video' | 'file' | 'link' | 'note';
 export type FilterType = 'all' | 'image' | 'video' | 'file' | 'link' | 'task';
@@ -47,9 +39,9 @@ export interface SavedItem {
   id: string;
   type: ItemType;
   title: string;
-  content: string; // URL, text note, or file name
-  thumbnail?: string; // Preview image URL
-  sizeMB: number; // Estimated/actual size for storage calculation
+  content: string;
+  thumbnail?: string;
+  sizeMB: number;
   tags: string[];
   createdAt: string;
 }
@@ -65,7 +57,7 @@ export interface Board {
   title: string;
   category: string;
   description: string;
-  coverImages: string[]; // 1 to 4 URLs for collage preview
+  coverImages: string[];
   accentColor: string;
   status: BoardStatus;
   items: SavedItem[];
@@ -80,10 +72,6 @@ interface ToastMessage {
   type: 'success' | 'info' | 'warning';
 }
 
-// ==========================================
-// 2. CONSTANTS & MOCK DATA
-// ==========================================
-
 const CATEGORY_PRESETS = [
   'Work Project',
   'Study & Learn',
@@ -94,7 +82,6 @@ const CATEGORY_PRESETS = [
   'Tech & AI Tools',
 ];
 
-
 const COVER_PRESETS = [
   'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=800&q=80',
   'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=800&q=80',
@@ -104,54 +91,112 @@ const COVER_PRESETS = [
   'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=800&q=80',
 ];
 
-const INITIAL_MOCK_BOARDS: Board[] = [
-  
-];
+const INITIAL_MOCK_BOARDS: Board[] = [];
 
-// ==========================================
-// 3. DATA REPOSITORY (Easy to swap with Supabase/Firebase)
-// ==========================================
-const FIRESTORE_DOC_REF = doc(db, "pinora", "boards_state");
+const LEGACY_DOC_REF = doc(db, 'pinora', 'boards_state');
+const BOARDS_COLLECTION_NAME = 'pinora_boards';
+
+function normalizeBoardDoc(rawId: string, rawData: Record<string, unknown>): Board {
+  const id = typeof rawData.id === 'string' && rawData.id.trim() ? rawData.id : rawId;
+  const status: BoardStatus =
+    rawData.status === 'archived' || rawData.status === 'trashed' ? rawData.status : 'active';
+  const coverImages = Array.isArray(rawData.coverImages)
+    ? rawData.coverImages.filter((u): u is string => typeof u === 'string')
+    : [COVER_PRESETS[0]];
+
+  return {
+    id,
+    title: typeof rawData.title === 'string' ? rawData.title : 'Untitled Board',
+    category: typeof rawData.category === 'string' ? rawData.category : CATEGORY_PRESETS[0],
+    description: typeof rawData.description === 'string' ? rawData.description : '',
+    coverImages: coverImages.length > 0 ? coverImages : [COVER_PRESETS[0]],
+    accentColor: typeof rawData.accentColor === 'string' ? rawData.accentColor : '#7C3AED',
+    status,
+    items: Array.isArray(rawData.items) ? (rawData.items as SavedItem[]) : [],
+    checklist: Array.isArray(rawData.checklist) ? (rawData.checklist as ChecklistTask[]) : [],
+    updatedAt: typeof rawData.updatedAt === 'string' ? rawData.updatedAt : new Date().toISOString(),
+    createdAt: typeof rawData.createdAt === 'string' ? rawData.createdAt : new Date().toISOString(),
+  };
+}
+
+function sortBoardsByCreatedDesc(list: Board[]): Board[] {
+  return [...list].sort((a, b) => {
+    const tA = Date.parse(a.createdAt || a.updatedAt || '0') || 0;
+    const tB = Date.parse(b.createdAt || b.updatedAt || '0') || 0;
+    return tB - tA;
+  });
+}
 
 const StorageRepository = {
   async loadBoards(): Promise<Board[]> {
     try {
-      const snap = await getDoc(FIRESTORE_DOC_REF);
-      if (!snap.exists()) return INITIAL_MOCK_BOARDS;
-      const data = snap.data();
-      const boards = data?.boards;
-      return Array.isArray(boards) && boards.length > 0 ? boards : INITIAL_MOCK_BOARDS;
+      const boardsCol = collection(db, BOARDS_COLLECTION_NAME);
+      const snapshot = await getDocs(boardsCol);
+
+      if (!snapshot.empty) {
+        const perBoardList = snapshot.docs.map((d) =>
+          normalizeBoardDoc(d.id, d.data() as Record<string, unknown>)
+        );
+        return sortBoardsByCreatedDesc(perBoardList);
+      }
+
+      const legacySnap = await getDoc(LEGACY_DOC_REF);
+      if (legacySnap.exists()) {
+        const legacyData = legacySnap.data();
+        const rawBoards = Array.isArray(legacyData?.boards) ? legacyData.boards : [];
+        if (rawBoards.length > 0) {
+          const migrated = rawBoards.map((b, idx) => {
+            const obj = (b && typeof b === 'object' ? b : {}) as Record<string, unknown>;
+            const boardId =
+              typeof obj.id === 'string' && obj.id.trim()
+                ? obj.id
+                : `board-migrated-${Date.now()}-${idx}`;
+            return normalizeBoardDoc(boardId, { ...obj, id: boardId });
+          });
+
+          await Promise.all(
+            migrated.map((board) =>
+              setDoc(doc(db, BOARDS_COLLECTION_NAME, board.id), board, { merge: true })
+            )
+          );
+          return sortBoardsByCreatedDesc(migrated);
+        }
+      }
+
+      return INITIAL_MOCK_BOARDS;
     } catch (err) {
-      console.error("โหลดข้อมูลจาก Firestore ไม่สำเร็จ:", err);
+      console.error('โหลดข้อมูลจาก Firestore ไม่สำเร็จ:', err);
       return INITIAL_MOCK_BOARDS;
     }
   },
 
-  async saveBoards(boards: Board[]): Promise<void> {
+  async saveBoard(board: Board): Promise<void> {
     try {
-      await setDoc(FIRESTORE_DOC_REF, {
-        boards,
-        updatedAt: new Date().toISOString(),
-      });
+      const boardRef = doc(db, BOARDS_COLLECTION_NAME, board.id);
+      await setDoc(boardRef, board, { merge: true });
     } catch (err) {
-      console.error("บันทึกข้อมูลลง Firestore ไม่สำเร็จ:", err);
+      console.error('บันทึกบอร์ดลง Firestore ไม่สำเร็จ:', err);
+    }
+  },
+
+  async deleteBoard(boardId: string): Promise<void> {
+    try {
+      await deleteDoc(doc(db, BOARDS_COLLECTION_NAME, boardId));
+    } catch (err) {
+      console.error('ลบบอร์ดออกจาก Firestore ไม่สำเร็จ:', err);
     }
   },
 
   async clearAndReset(): Promise<Board[]> {
     try {
-      await deleteDoc(FIRESTORE_DOC_REF);
+      const snapshot = await getDocs(collection(db, BOARDS_COLLECTION_NAME));
+      await Promise.all(snapshot.docs.map((d) => deleteDoc(d.ref)));
     } catch (err) {
-      console.error("รีเซ็ตข้อมูลใน Firestore ไม่สำเร็จ:", err);
+      console.error('รีเซ็ตข้อมูลใน Firestore ไม่สำเร็จ:', err);
     }
     return INITIAL_MOCK_BOARDS;
   },
 };
-
-
-// ==========================================
-// 4. HELPER UTILITIES
-// ==========================================
 
 function uid(prefix = 'id'): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -201,12 +246,7 @@ function getItemTypeMeta(type: ItemType) {
   }
 }
 
-// ==========================================
-// 5. MAIN APPLICATION COMPONENT
-// ==========================================
-
 export default function App() {
-  // Core State
   const [boards, setBoards] = useState<Board[]>(INITIAL_MOCK_BOARDS);
   const [hasLoaded, setHasLoaded] = useState(false);
 
@@ -222,18 +262,17 @@ export default function App() {
       active = false;
     };
   }, []);
+
   const [navSection, setNavSection] = useState<NavSection>('home');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Modals State
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
   const [isNewBoardOpen, setIsNewBoardOpen] = useState(false);
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  // Universal Save Form State
   const [saveTargetBoardId, setSaveTargetBoardId] = useState<string>('');
   const [saveTitle, setSaveTitle] = useState('');
   const [saveContent, setSaveContent] = useState('');
@@ -243,21 +282,17 @@ export default function App() {
   const [saveSizeMB, setSaveSizeMB] = useState(0.5);
   const [isDraggingOverCard, setIsDraggingOverCard] = useState(false);
 
-  // New Board Form State
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardCategory, setNewBoardCategory] = useState(CATEGORY_PRESETS[0]);
   const [newBoardDesc, setNewBoardDesc] = useState('');
   const [newBoardCover, setNewBoardCover] = useState(COVER_PRESETS[0]);
 
-  // Board Detail Inline States
   const [detailFilter, setDetailFilter] = useState<ItemType | 'all'>('all');
   const [newTaskText, setNewTaskText] = useState('');
 
-  // Refs
   const searchInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Inject Google Fonts (Noto Sans Thai + Inter) & Custom Scrollbar styling
   useEffect(() => {
     const linkId = 'pinora-google-fonts';
     if (!document.getElementById(linkId)) {
@@ -270,21 +305,16 @@ export default function App() {
     }
   }, []);
 
-  // Persist boards to Firestore on every change (wait until initial load completes)
+  const activeBoards = useMemo(() => boards.filter((b) => b.status === 'active'), [boards]);
+
   useEffect(() => {
     if (!hasLoaded) return;
-    void StorageRepository.saveBoards(boards);
-  }, [boards, hasLoaded]);
-
-  // Ensure default target board for Universal Save
-  useEffect(() => {
-    const firstActive = boards.find((b) => b.status === 'active');
-    if (firstActive && (!saveTargetBoardId || !boards.some((b) => b.id === saveTargetBoardId && b.status === 'active'))) {
+    const firstActive = activeBoards[0];
+    if (firstActive && (!saveTargetBoardId || !activeBoards.some((b) => b.id === saveTargetBoardId))) {
       setSaveTargetBoardId(firstActive.id);
     }
-  }, [boards, saveTargetBoardId]);
+  }, [activeBoards, hasLoaded, saveTargetBoardId]);
 
-  // Global keyboard shortcut: Ctrl+K / Cmd+K to focus search
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -301,7 +331,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Toast helper
   const showToast = useCallback((text: string, type: ToastMessage['type'] = 'success') => {
     const id = uid('toast');
     setToasts((prev) => [...prev, { id, text, type }]);
@@ -310,8 +339,21 @@ export default function App() {
     }, 3000);
   }, []);
 
-  // Derived Statistics (Active Boards Only for main hero stats)
-  const activeBoards = useMemo(() => boards.filter((b) => b.status === 'active'), [boards]);
+  const mutateSingleBoard = useCallback((boardId: string, updater: (board: Board) => Board) => {
+    let updatedTarget: Board | null = null;
+    setBoards((prev) =>
+      prev.map((board) => {
+        if (board.id !== boardId) return board;
+        const next = updater(board);
+        updatedTarget = next;
+        return next;
+      })
+    );
+    if (updatedTarget) {
+      void StorageRepository.saveBoard(updatedTarget);
+    }
+  }, []);
+
   const archivedBoards = useMemo(() => boards.filter((b) => b.status === 'archived'), [boards]);
   const trashedBoards = useMemo(() => boards.filter((b) => b.status === 'trashed'), [boards]);
 
@@ -330,7 +372,6 @@ export default function App() {
     };
   }, [activeBoards]);
 
-  // Filtered boards based on Navigation Section & Search Query
   const visibleBoards = useMemo(() => {
     let base = activeBoards;
     if (navSection === 'archive') base = archivedBoards;
@@ -355,7 +396,6 @@ export default function App() {
     });
   }, [activeBoards, archivedBoards, trashedBoards, navSection, searchQuery]);
 
-  // Filtered flat items when Quick Filter != 'all'
   const filteredFlatItems = useMemo(() => {
     if (activeFilter === 'all' || activeFilter === 'task') return [];
     const q = searchQuery.trim().toLowerCase();
@@ -396,71 +436,48 @@ export default function App() {
     [boards, selectedBoardId]
   );
 
-  // ==========================================
-  // 6. CRUD HANDLERS
-  // ==========================================
-
   const handleToggleTask = (boardId: string, taskId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== boardId) return board;
-        return {
-          ...board,
-          updatedAt: new Date().toISOString(),
-          checklist: board.checklist.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t)),
-        };
-      })
-    );
+    mutateSingleBoard(boardId, (board) => ({
+      ...board,
+      updatedAt: new Date().toISOString(),
+      checklist: board.checklist.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t)),
+    }));
   };
 
   const handleAddTask = (boardId: string) => {
     const trimmed = newTaskText.trim();
     if (!trimmed) return;
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== boardId) return board;
-        return {
-          ...board,
-          updatedAt: new Date().toISOString(),
-          checklist: [...board.checklist, { id: uid('task'), text: trimmed, done: false }],
-        };
-      })
-    );
+    mutateSingleBoard(boardId, (board) => ({
+      ...board,
+      updatedAt: new Date().toISOString(),
+      checklist: [...board.checklist, { id: uid('task'), text: trimmed, done: false }],
+    }));
     setNewTaskText('');
     showToast('เพิ่มงานใน Checklist เรียบร้อยแล้ว');
   };
 
   const handleDeleteTask = (boardId: string, taskId: string) => {
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== boardId) return board;
-        return {
-          ...board,
-          updatedAt: new Date().toISOString(),
-          checklist: board.checklist.filter((t) => t.id !== taskId),
-        };
-      })
-    );
+    mutateSingleBoard(boardId, (board) => ({
+      ...board,
+      updatedAt: new Date().toISOString(),
+      checklist: board.checklist.filter((t) => t.id !== taskId),
+    }));
   };
 
   const handleDeleteItem = (boardId: string, itemId: string) => {
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== boardId) return board;
-        return {
-          ...board,
-          updatedAt: new Date().toISOString(),
-          items: board.items.filter((i) => i.id !== itemId),
-        };
-      })
-    );
+    mutateSingleBoard(boardId, (board) => ({
+      ...board,
+      updatedAt: new Date().toISOString(),
+      items: board.items.filter((i) => i.id !== itemId),
+    }));
     showToast('ลบรายการออกจากบอร์ดแล้ว', 'info');
   };
 
   const handleCreateBoard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBoardTitle.trim()) return;
+    const nowIso = new Date().toISOString();
     const newBoard: Board = {
       id: uid('board'),
       title: newBoardTitle.trim(),
@@ -471,10 +488,11 @@ export default function App() {
       status: 'active',
       items: [],
       checklist: [{ id: uid('task'), text: 'เพิ่มลิงก์หรือโน้ตแรกของคุณ', done: false }],
-      updatedAt: new Date().toISOString(),
-      createdAt: new Date().toISOString(),
+      updatedAt: nowIso,
+      createdAt: nowIso,
     };
     setBoards((prev) => [newBoard, ...prev]);
+    void StorageRepository.saveBoard(newBoard);
     setNewBoardTitle('');
     setNewBoardDesc('');
     setIsNewBoardOpen(false);
@@ -484,9 +502,11 @@ export default function App() {
   };
 
   const handleBoardStatusChange = (boardId: string, nextStatus: BoardStatus) => {
-    setBoards((prev) =>
-      prev.map((b) => (b.id === boardId ? { ...b, status: nextStatus, updatedAt: new Date().toISOString() } : b))
-    );
+    mutateSingleBoard(boardId, (b) => ({
+      ...b,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    }));
     setSelectedBoardId(null);
     if (nextStatus === 'archived') showToast('ย้ายบอร์ดไปยัง Archive แล้ว', 'info');
     if (nextStatus === 'trashed') showToast('ย้ายบอร์ดไปยัง Trash แล้ว', 'warning');
@@ -495,6 +515,7 @@ export default function App() {
 
   const handlePermanentDeleteBoard = (boardId: string) => {
     setBoards((prev) => prev.filter((b) => b.id !== boardId));
+    void StorageRepository.deleteBoard(boardId);
     setSelectedBoardId(null);
     showToast('ลบบอร์ดถาวรเรียบร้อยแล้ว', 'warning');
   };
@@ -538,21 +559,18 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
-    setBoards((prev) =>
-      prev.map((board) => {
-        if (board.id !== targetId) return board;
-        const nextCovers =
-          newItem.thumbnail && !board.coverImages.includes(newItem.thumbnail) && board.coverImages.length < 4
-            ? [...board.coverImages, newItem.thumbnail]
-            : board.coverImages;
-        return {
-          ...board,
-          coverImages: nextCovers,
-          updatedAt: new Date().toISOString(),
-          items: [newItem, ...board.items],
-        };
-      })
-    );
+    mutateSingleBoard(targetId, (board) => {
+      const nextCovers =
+        newItem.thumbnail && !board.coverImages.includes(newItem.thumbnail) && board.coverImages.length < 4
+          ? [...board.coverImages, newItem.thumbnail]
+          : board.coverImages;
+      return {
+        ...board,
+        coverImages: nextCovers,
+        updatedAt: new Date().toISOString(),
+        items: [newItem, ...board.items],
+      };
+    });
 
     setIsSaveModalOpen(false);
     setSaveTitle('');
@@ -562,12 +580,10 @@ export default function App() {
     showToast(`บันทึก "${newItem.title}" ลงในบอร์ดเรียบร้อยแล้ว`);
   };
 
-  // Handle Drag & Drop onto Universal Save card
   const handleDropOnUniversalCard = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOverCard(false);
 
-    // 1. Check files
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const file = e.dataTransfer.files[0];
       const isImg = file.type.startsWith('image/');
@@ -596,7 +612,6 @@ export default function App() {
       return;
     }
 
-    // 2. Check dropped text / URL
     const droppedText = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
     if (droppedText) {
       const detected = detectItemTypeFromInput(droppedText);
@@ -633,14 +648,9 @@ export default function App() {
     e.target.value = '';
   };
 
-  // ==========================================
-  // 7. SUB-COMPONENTS
-  // ==========================================
-
   const renderSidebarContent = () => (
     <div className="flex h-full flex-col justify-between p-5">
       <div className="space-y-6">
-        {/* Brand Logo */}
         <div className="flex items-center justify-between">
           <button
             onClick={() => {
@@ -669,7 +679,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* + New Board Button */}
         <button
           onClick={() => {
             setIsNewBoardOpen(true);
@@ -681,7 +690,6 @@ export default function App() {
           <span>New Board</span>
         </button>
 
-        {/* Main Navigation */}
         <nav className="space-y-1">
           <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Workspace</p>
           {[
@@ -724,7 +732,6 @@ export default function App() {
           })}
         </nav>
 
-        {/* Quick Filters */}
         <div className="space-y-1">
           <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Quick Filters</p>
           {[
@@ -764,14 +771,13 @@ export default function App() {
         </div>
       </div>
 
-      {/* Footer Info */}
       <div className="mt-6 rounded-2xl border border-violet-200/60 bg-white/60 p-3.5 backdrop-blur-md">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
           <HardDrive className="h-3.5 w-3.5 text-violet-600" />
           <span>Cloud Firestore Active</span>
         </div>
         <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-          บันทึกอัตโนมัติในเบราว์เซอร์ของคุณ ({formatStorage(counts.storageMB)} / 500 MB)
+          แยกบันทึกทีละบอร์ดบนคลาวด์ ({formatStorage(counts.storageMB)} / 500 MB)
         </p>
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-violet-100">
           <div
@@ -783,10 +789,6 @@ export default function App() {
     </div>
   );
 
-  // ==========================================
-  // 8. MAIN RENDER
-  // ==========================================
-
   return (
     <div
       className="min-h-screen bg-[#F8F7FC] text-slate-800 antialiased"
@@ -796,7 +798,6 @@ export default function App() {
           'radial-gradient(at 10% 10%, rgba(237, 233, 254, 0.7) 0px, transparent 45%), radial-gradient(at 90% 15%, rgba(224, 231, 255, 0.6) 0px, transparent 45%), radial-gradient(at 50% 90%, rgba(243, 232, 255, 0.5) 0px, transparent 50%)',
       }}
     >
-      {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
           className="fixed inset-0 z-40 bg-slate-900/25 backdrop-blur-sm lg:hidden"
@@ -804,7 +805,6 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar (Desktop fixed + Mobile Drawer) */}
       <aside
         className={`fixed inset-y-0 left-0 z-50 w-72 border-r border-violet-200/60 bg-white/80 backdrop-blur-xl transition-transform duration-300 ease-out lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
@@ -813,9 +813,7 @@ export default function App() {
         {renderSidebarContent()}
       </aside>
 
-      {/* Main Layout Wrapper */}
       <div className="lg:pl-72 flex flex-col min-h-screen">
-        {/* Sticky Top Bar */}
         <header className="sticky top-0 z-30 border-b border-violet-200/50 bg-white/75 backdrop-blur-xl">
           <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3 sm:px-6 lg:px-8">
             <button
@@ -826,7 +824,6 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
 
-            {/* Global Search Bar */}
             <div className="relative flex-1 max-w-2xl">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-violet-500" />
               <input
@@ -851,7 +848,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Right Actions */}
             <div className="ml-auto flex items-center gap-2.5">
               <button
                 onClick={() => handleOpenUniversalSave()}
@@ -871,12 +867,9 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Content */}
         <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
-          {/* Hero Banner (Shown on Home / My Boards when no heavy filter) */}
           {(navSection === 'home' || navSection === 'boards') && (
             <section className="relative overflow-hidden rounded-3xl border border-violet-200/70 bg-gradient-to-br from-violet-600 via-purple-600 to-indigo-600 p-6 text-white shadow-xl shadow-violet-500/15 sm:p-8">
-              {/* Abstract Glass Blobs */}
               <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-white/15 blur-2xl" />
               <div className="pointer-events-none absolute -bottom-16 left-1/3 h-48 w-48 rounded-full bg-fuchsia-300/20 blur-2xl" />
 
@@ -894,7 +887,6 @@ export default function App() {
                   </p>
                 </div>
 
-                {/* Summary Stat Pills */}
                 <div className="grid grid-cols-3 gap-3 sm:gap-4">
                   <div className="rounded-2xl border border-white/20 bg-white/15 p-3.5 backdrop-blur-md">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-100">
@@ -910,7 +902,7 @@ export default function App() {
                       <span>Storage</span>
                     </div>
                     <div className="mt-1 text-xl font-bold sm:text-2xl">{formatStorage(counts.storageMB)}</div>
-                    <div className="text-[11px] text-violet-200">Local browser</div>
+                    <div className="text-[11px] text-violet-200">Per-board cloud</div>
                   </div>
                   <div className="rounded-2xl border border-white/20 bg-white/15 p-3.5 backdrop-blur-md">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-100">
@@ -929,7 +921,6 @@ export default function App() {
             </section>
           )}
 
-          {/* Section Title & Active Filter Banner */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <h2 className="text-lg font-bold text-slate-900">
@@ -961,9 +952,6 @@ export default function App() {
             )}
           </div>
 
-          {/* ========================================== */}
-          {/* VIEW A: QUICK FILTER ITEMS VIEW            */}
-          {/* ========================================== */}
           {(navSection === 'home' || navSection === 'boards') && activeFilter !== 'all' && activeFilter !== 'task' && (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {filteredFlatItems.length === 0 ? (
@@ -1016,9 +1004,6 @@ export default function App() {
             </div>
           )}
 
-          {/* ========================================== */}
-          {/* VIEW B: QUICK FILTER TASKS VIEW            */}
-          {/* ========================================== */}
           {(navSection === 'home' || navSection === 'boards') && activeFilter === 'task' && (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {filteredFlatTasks.map(({ task, board }) => (
@@ -1059,12 +1044,8 @@ export default function App() {
             </div>
           )}
 
-          {/* ========================================== */}
-          {/* VIEW C: VISUAL BOARD CARDS + UNIVERSAL SAVE */}
-          {/* ========================================== */}
           {activeFilter === 'all' && (
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-              {/* Universal Save (+ Add New Card) Dropzone */}
               {(navSection === 'home' || navSection === 'boards') && !searchQuery && (
                 <div
                   onDragOver={(e) => {
@@ -1104,7 +1085,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Empty State for Archive/Trash/Search */}
               {visibleBoards.length === 0 && (
                 <div className="col-span-full rounded-3xl border border-dashed border-violet-200 bg-white/60 p-14 text-center backdrop-blur-md">
                   <Sparkles className="mx-auto h-10 w-10 text-violet-300" />
@@ -1115,7 +1095,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Visual Board Cards */}
               {visibleBoards.map((board) => {
                 const totalTasks = board.checklist.length;
                 const doneTasks = board.checklist.filter((t) => t.done).length;
@@ -1130,7 +1109,6 @@ export default function App() {
                     }}
                     className="group flex cursor-pointer flex-col overflow-hidden rounded-3xl border border-violet-200/60 bg-white/80 backdrop-blur-md shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-violet-300 hover:shadow-xl hover:shadow-violet-500/10"
                   >
-                    {/* Cover / 2x2 Visual Collage */}
                     <div className="relative h-44 w-full overflow-hidden bg-violet-100/70">
                       {board.coverImages.length >= 4 ? (
                         <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0.5 bg-white">
@@ -1162,7 +1140,6 @@ export default function App() {
                         />
                       )}
 
-                      {/* Top Badges Overlay */}
                       <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between gap-2">
                         <span className="rounded-full border border-white/40 bg-white/85 px-3 py-1 text-[11px] font-semibold text-violet-700 shadow-sm backdrop-blur-md">
                           {board.category}
@@ -1173,14 +1150,12 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Card Body */}
                     <div className="flex flex-1 flex-col p-5">
                       <h3 className="text-base font-bold text-slate-900 line-clamp-1 group-hover:text-violet-700 transition-colors">
                         {board.title}
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-slate-500 line-clamp-2">{board.description}</p>
 
-                      {/* Progress Bar */}
                       <div className="mt-4">
                         <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold">
                           <span className="text-slate-500">Checklist Progress</span>
@@ -1196,7 +1171,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Interactive Checklist Preview */}
                       <div className="mt-4 space-y-1.5 border-t border-violet-100 pt-3">
                         {board.checklist.slice(0, 3).map((task) => (
                           <button
@@ -1238,9 +1212,6 @@ export default function App() {
         </main>
       </div>
 
-      {/* ========================================== */}
-      {/* MODAL 1: BOARD DETAIL DRAWER / MODAL       */}
-      {/* ========================================== */}
       {selectedBoard && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-sm"
@@ -1250,7 +1221,6 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-violet-200 bg-white shadow-2xl"
           >
-            {/* Header */}
             <div className="flex items-start justify-between gap-4 border-b border-violet-100 bg-gradient-to-r from-violet-50 to-indigo-50/60 p-5 sm:p-6">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1274,9 +1244,7 @@ export default function App() {
               </button>
             </div>
 
-            {/* Body */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-              {/* Quick Actions Bar */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1.5">
                   {(['all', 'link', 'image', 'video', 'file', 'note'] as const).map((t) => (
@@ -1302,7 +1270,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Saved Items Grid */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {selectedBoard.items
                   .filter((i) => detailFilter === 'all' || i.type === detailFilter)
@@ -1359,7 +1326,6 @@ export default function App() {
                   })}
               </div>
 
-              {/* Checklist Section */}
               <div className="rounded-2xl border border-violet-100 bg-violet-50/40 p-4">
                 <h3 className="flex items-center gap-2 text-sm font-bold text-slate-800">
                   <CheckSquare className="h-4 w-4 text-violet-600" />
@@ -1419,7 +1385,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Footer Actions */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-violet-100 bg-slate-50/70 px-6 py-4">
               <div className="flex flex-wrap gap-2">
                 {selectedBoard.status === 'active' && (
@@ -1479,9 +1444,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ========================================== */}
-      {/* MODAL 2: UNIVERSAL SAVE MODAL              */}
-      {/* ========================================== */}
       {isSaveModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-sm"
@@ -1617,9 +1579,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ========================================== */}
-      {/* MODAL 3: CREATE NEW BOARD                  */}
-      {/* ========================================== */}
       {isNewBoardOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-sm"
@@ -1721,9 +1680,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ========================================== */}
-      {/* TOAST NOTIFICATIONS                        */}
-      {/* ========================================== */}
       <div className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2">
         {toasts.map((toast) => (
           <div
